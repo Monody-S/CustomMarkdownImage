@@ -66,6 +66,21 @@ style.Render("# Is Markdown")
 
 见`docs`目录下的`how_to……`，里面有进一步指南，也可以进入Q群`498427849`
 
+### 彩色 Emoji（可选）
+
+安装可选依赖（从源码安装时使用 `pip install ".[color-emoji]"`），将
+[`extras/emoji_atlas`](extras/emoji_atlas) 复制到主题目录并命名为 `emoji`，在主题的
+`setting.yml` 中增加：
+
+```yaml
+emojiAtlas: emoji
+```
+
+原来的 `LoadMarkdownStyles()`、`Render()` 和 `AioRender()` 调用方式即可识别彩色
+Emoji，包括键帽、肤色、国旗和家庭组合。资源按需读取，纯文本无需解码图集。
+未启用此选项、未安装可选依赖、资源缺失或未收录的序列继续使用原有字体。
+图集为可选主题资源，不随默认 Python 安装包分发。
+
 ## 使用例
 
 见tests目录
