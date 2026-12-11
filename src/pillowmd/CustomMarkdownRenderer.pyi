@@ -210,6 +210,9 @@ class MdStyle:
 
     secondFonts:list[str] = field(default_factory=lambda: Setting.DEFAULT_SECOND_FONTS.copy())
     """备用字体列表"""
+
+    emojiAtlas: Optional[str] = None
+    """彩色 Emoji 图集目录（相对于主题目录），默认禁用"""
     
     async def AioRender(
         self,
