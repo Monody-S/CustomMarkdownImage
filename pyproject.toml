@@ -32,6 +32,9 @@ dynamic = [
 [project.urls]
 homepage = "https://github.com/Monody-S/CustomMarkdownImage"
 
+[project.optional-dependencies]
+color-emoji = ["emoji>=2.15.0"]
+
 
 [build-system]
 requires = ["setuptools>=42", "wheel"]

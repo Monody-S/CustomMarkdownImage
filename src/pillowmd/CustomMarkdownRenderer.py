@@ -24,6 +24,7 @@ import pillowlatex
 import sys
 
 from . import Setting
+from ._color_emoji import ColorEmojiAtlas
 import importlib.util
 
 from dataclasses import dataclass, field
@@ -622,13 +623,16 @@ class ImageDrawPro(ImageDraw.ImageDraw):
             blod_mode = None, 
             delete_line_mode = None,
             under_line_mode = None,
-            mode=None
+            mode=None,
+            *,
+            emoji_atlas: Optional[ColorEmojiAtlas] = None
         ):
         super().__init__(im, mode)
         self.text_lock_color = lock_color
         self.text_blod_mode = blod_mode
         self.delete_line_mode = delete_line_mode
         self.under_line_mode = under_line_mode
+        self.emoji_atlas = emoji_atlas
     
     def text(
             self,
@@ -641,32 +645,45 @@ class ImageDrawPro(ImageDraw.ImageDraw):
             use_delete_line_mode = True,
             use_under_line_mode = True,
             *args,
+            color_emoji: bool = False,
             **kwargs,
         ):
 
         if font is None:
             raise SyntaxError("font为必选项")
 
+        atlas = self.emoji_atlas if color_emoji else None
+        icon = atlas.icon(text, int(font.size)) if atlas else None
+        if icon is None and atlas and len(text) > 1 and atlas.spans(text):
+            x, y = xy
+            for unit, is_emoji in atlas.units(text):
+                self.text((x, y), unit, fill, font, use_lock_color, use_blod_mode,
+                          use_delete_line_mode, use_under_line_mode, *args,
+                          color_emoji=is_emoji, **kwargs)
+                x += font.size if is_emoji else font.GetSize(unit)[0]
+            return
+
         useFont: Union[MixFont,FreeTypeFont] = font
         mv = font.font_y_correct[font.font_name]
 
-        for char in text:
-            if not useFont.CheckChar(char):
-                useFont, mv = useFont.ChoiceFontAndGetCorrent(char)
-                break
-
-        mv = round(mv*useFont.size/100) if mv else 0
-
         if self.text_lock_color != None and use_lock_color:
             fill = self.text_lock_color
-        
-        super().text((xy[0],xy[1]-mv),text,fill,useFont,*args,**kwargs)
-        if self.text_blod_mode and use_blod_mode:
-            for a,b in [(-1,0),(1,0)]:
-                super().text((xy[0]+a,xy[1]+b-mv),text,fill,useFont,*args,**kwargs)
+
+        if icon is not None:
+            self._image.alpha_composite(icon, (round(xy[0]), round(xy[1])))
+        else:
+            for char in text:
+                if not useFont.CheckChar(char):
+                    useFont, mv = useFont.ChoiceFontAndGetCorrent(char)
+                    break
+            mv = round(mv*useFont.size/100) if mv else 0
+            super().text((xy[0],xy[1]-mv),text,fill,useFont,*args,**kwargs)
+            if self.text_blod_mode and use_blod_mode:
+                for a,b in [(-1,0),(1,0)]:
+                    super().text((xy[0]+a,xy[1]+b-mv),text,fill,useFont,*args,**kwargs)
         
         if self.delete_line_mode or self.under_line_mode:
-            xs,ys = font.GetSize(text)
+            xs,ys = atlas.measure(font, text) if atlas else font.GetSize(text)
 
         if self.delete_line_mode and use_delete_line_mode:
             super().line((xy[0],xy[1]+int(font.size/2),xy[0]+xs,xy[1]+int(font.size/2)),fill,int(font.size/10)+1)
@@ -924,6 +941,9 @@ class MdStyle:
 
     expressionTextSpace:int = 10
     """表达式边缘间距"""
+
+    emojiAtlas: Optional[str] = None
+    """彩色 Emoji 图集目录（相对于主题目录），默认禁用"""
 
     def GetMixFont(self, mainFont:str,size:int,secondFonts:Optional[list[str]] = None) -> MixFont:
 
@@ -1553,6 +1573,17 @@ async def MdToImage(
 
     textS: int = len(text)
     """文本长度"""
+    emoji_atlas = (
+        ColorEmojiAtlas.load(style.path / style.emojiAtlas, text, title)
+        if style.emojiAtlas else None
+    )
+    emoji_spans = emoji_atlas.spans(text) if emoji_atlas else {}
+
+    def text_units(value):
+        return emoji_atlas.units(value) if emoji_atlas else ((char, False) for char in value)
+
+    def text_size(value, selected_font, is_emoji):
+        return (selected_font.size, selected_font.size) if is_emoji else selected_font.GetSize(value)
 
     bMode: bool = False
     """表达式模式"""
@@ -1683,6 +1714,11 @@ async def MdToImage(
         if idx in linkends:
             continue
 
+        if isinstance(i, str) and idx in emoji_spans:
+            end, i = emoji_spans[idx]
+            idx = end - 1
+            size = xs, ys = text_size(i, nowf, True)
+
         if xidx == 1 and not codeMode and i == " ":
             while idx<textS and text[idx] == " ":
                 idx += 1
@@ -1808,7 +1844,8 @@ async def MdToImage(
                     if formNowLNum>formHeadNum:
                         form = form[0:formHeadNum]
 
-                    formSize.append([sum([font.GetSize(j)[0] for j in i]) for i in form[ii]])
+                    formSize.append([sum(text_size(unit, font, is_emoji)[0]
+                                         for unit, is_emoji in text_units(i)) for i in form[ii]])
 
                 formRow = len(form)
                 colunmSizes = [[0,99999]]+sorted([[max([formSize[deep][i] for deep in range(formRow)]),i] for i in range(formHeadNum)],key=lambda x:x[0])
@@ -1838,15 +1875,9 @@ async def MdToImage(
 
                             tempRowSize = font.size
                             formNx = 0
-                            formTextIdx = -1
                             formText = form[ii][j]
-                            formTextSize = len(formText)
-                            
-                            while formTextIdx+1<formTextSize:
-
-                                formTextIdx += 1
-                                char = formText[formTextIdx]
-                                formCharX = font.GetSize(char)[0]
+                            for char, is_emoji in text_units(formText):
+                                formCharX = text_size(char, font, is_emoji)[0]
 
                                 if formNx+formCharX > colunmSizes[j]:
                                     tempRowSize += font.size+lineSpace
@@ -2350,7 +2381,7 @@ async def MdToImage(
     imgImages = Image.new("RGBA",(int(txs), tys),color=(0,0,0,0))
     
     drawEffect = ImageDrawPro(imgEffect)
-    draw = ImageDrawPro(imgText)
+    draw = ImageDrawPro(imgText, emoji_atlas=emoji_atlas)
 
     if debug:
         for debugr in debugs:
@@ -2418,6 +2449,7 @@ async def MdToImage(
         xs,ys = size[0],size[1]
 
         islatex = False
+        is_emoji = False
 
         # 修复：清除已经走过的 latex 条目。
         # 当某个公式渲染出的子图数量恰好等于它在源码中占用的字符数时
@@ -2474,6 +2506,12 @@ async def MdToImage(
         if idx in linkends:
             ChangeLinkMode(False)
             continue
+
+        if not islatex and idx in emoji_spans:
+            end, i = emoji_spans[idx]
+            idx = end - 1
+            is_emoji = True
+            size = xs, ys = text_size(i, nowf, is_emoji)
 
         if xidx == 1 and not codeMode and i == " ":
             while idx<textS and text[idx] == " ":
@@ -2611,21 +2649,16 @@ async def MdToImage(
 
                     formNx = 0
                     formNy = 0
-                    formTextIdx = -1
                     formText = form[ii][j]
-                    formTextSize = len(formText)
-                    
-                    while formTextIdx+1<formTextSize:
-                        
-                        formTextIdx += 1
-                        char = formText[formTextIdx]
-                        formCharX = font.GetSize(char)[0]
+                    for char, cell_emoji in text_units(formText):
+                        formCharX = text_size(char, font, cell_emoji)[0]
 
                         if formNx+formCharX > colunmSizes[j]:
                             formNx = 0
                             formNy += font.size
 
-                        draw.text((lb+formTextX+formNx,ub+ny+formTextY+formNy),char,style.formTextColor,font)
+                        draw.text((lb+formTextX+formNx,ub+ny+formTextY+formNy),char,style.formTextColor,font,
+                                  color_emoji=cell_emoji)
 
                         formNx += formCharX
                     
@@ -2867,14 +2900,14 @@ async def MdToImage(
         elif bMode or bMode2:
             if bMode:
                 drawEffect.rectangle((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2,lb+nx+xs,ub+ny+hs[yidx-1]),style.expressionUnderpainting)
-                draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2),i,style.expressionTextColor,nowf)
+                draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2),i,style.expressionTextColor,nowf,color_emoji=is_emoji)
             elif bMode2:
                 drawEffect.rectangle((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2,lb+nx+xs,ub+ny+hs[yidx-1]),style.insertCodeUnderpating)
-                draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2),i,style.insertCodeTextColor,nowf)
+                draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2),i,style.insertCodeTextColor,nowf,color_emoji=is_emoji)
         elif codeMode:
-            draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2),i,style.codeBlockTextColor,nowf,**{key:False for key in ["use_under_line_mode","use_delete_line_mode","use_blod_mode"]})
+            draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size-2),i,style.codeBlockTextColor,nowf,color_emoji=is_emoji,**{key:False for key in ["use_under_line_mode","use_delete_line_mode","use_blod_mode"]})
         else:
-            draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size),i,normalColor,nowf)
+            draw.text((lb+nx,ub+ny+hs[yidx-1]-nowf.size),i,normalColor,nowf,color_emoji=is_emoji)
         
         if debug:
 
@@ -2899,10 +2932,10 @@ async def MdToImage(
     ChangeDeleteLineMode(False)
     ChangeLinkMode(False)
 
-    fSize = fontR.GetSize(title)
+    fSize = emoji_atlas.measure(fontR, title) if emoji_atlas else fontR.GetSize(title)
     x = style.remarkCoordinate[0] if style.remarkCoordinate[0] >= 0 else imgText.size[0]+style.remarkCoordinate[0]-fSize[0]
     y = style.remarkCoordinate[1] if style.remarkCoordinate[1] >= 0 else imgText.size[1]+style.remarkCoordinate[1]-fSize[1]
-    draw.text((x,y),title,style.remarkColor,fontR)
+    draw.text((x,y),title,style.remarkColor,fontR,color_emoji=True)
 
     imgEffect.alpha_composite(imgText)
     imgEffect.alpha_composite(imgImages)
