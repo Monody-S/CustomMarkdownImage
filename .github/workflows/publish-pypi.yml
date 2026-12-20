@@ -1,0 +1,86 @@
+name: Publish pillowmd to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Expected package version (for example: 0.7.4)'
+        required: true
+        type: string
+      publish:
+        description: 'Upload to production PyPI after all checks pass'
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: pillowmd-pypi
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'Monody-S/CustomMarkdownImage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build and validate distributions
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+          python - <<'PY'
+          import email
+          import os
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          dists = Path("dist")
+          wheel, = dists.glob("*.whl")
+          sdist, = dists.glob("*.tar.gz")
+          with ZipFile(wheel) as archive:
+              metadata, = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+              package = email.message_from_bytes(archive.read(metadata))
+          expected = os.environ["EXPECTED_VERSION"]
+          if (package["Name"], package["Version"]) != ("pillowmd", expected):
+              raise SystemExit("Wheel metadata does not match the requested package and version")
+          if sdist.name != f"pillowmd-{expected}.tar.gz":
+              raise SystemExit("Source distribution does not match the requested version")
+          PY
+      - name: Test the installed wheel
+        run: |
+          wheels=(dist/*.whl)
+          python -m pip install "${wheels[0]}[color-emoji]" pytest
+          python -m pytest -q tests/test_color_emoji.py tests/test_line_breaks.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'Monody-S/CustomMarkdownImage'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pillowmd/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
