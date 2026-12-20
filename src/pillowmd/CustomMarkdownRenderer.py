@@ -599,7 +599,8 @@ class MixFont(FreeTypeFont):
         if text in size_cache[rawObj]:
             return size_cache[rawObj][text]
 
-        if not text:
+        # A line break is handled by the layout code, not measured as a glyph.
+        if not text or text == "\n":
             size_cache[rawObj][text] = (0,0)
             return (0,0)
         for char in text:
@@ -1509,6 +1510,8 @@ async def MdToImage(
     
     返回: MdRenderResult
     """
+
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
 
     if not imagePath:
         imagePath = Setting.DEFAULT_IMAGE_PATH
